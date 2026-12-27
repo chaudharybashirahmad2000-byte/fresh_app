@@ -1,0 +1,16 @@
+﻿{
+"items": [
+{
+  "id": "ebooks",
+  "title": "Al Islam eBooks",
+  "kind": "page",
+  "url": "https://www.alislam.org/library/ebooks"
+},
+{
+  "id": "mta-programs",
+  "title": "MTA Programs",
+  "kind": "page",
+  "url": "https://www.alislam.org/media/mta-programs/"
+}
+]
+}
