@@ -31,10 +31,11 @@ async def proxy(url: str = Query(...)):
 
     client = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
     req = client.build_request("GET", url)
+async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+    req = client.build_request("GET", url)
     resp = await client.send(req, stream=True)
     if resp.status_code >= 400:
         await resp.aclose()
-        await client.aclose()
         raise HTTPException(status_code=resp.status_code, detail="Could not load item")
 
     content_type = resp.headers.get("content-type", "application/octet-stream")
@@ -45,13 +46,13 @@ async def proxy(url: str = Query(...)):
                 yield part
         finally:
             await resp.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         chunks(),
         media_type=content_type,
         headers={"Content-Disposition": "inline"},
     )
+
 
 
 @app.get("/", response_class=HTMLResponse)
