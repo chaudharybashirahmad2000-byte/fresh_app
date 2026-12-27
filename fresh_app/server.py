@@ -30,7 +30,6 @@ async def proxy(url: str = Query(...)):
         raise HTTPException(status_code=403, detail="Only alislam.org is allowed")
 
     client = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
-    req = client.build_request("GET", url)
 async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
     req = client.build_request("GET", url)
     resp = await client.send(req, stream=True)
