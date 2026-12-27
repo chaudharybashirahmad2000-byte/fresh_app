@@ -72,6 +72,7 @@ def home():
     <body>
       <div class="bar" id="buttons">Loading alislam.org catalog...</div>
       <iframe id="viewer" src="/proxy?url=https://www.alislam.org/library/ebooks"></iframe>
+
       <script>
         fetch("/catalog").then(r => r.json()).then(data => {
           const box = document.getElementById("buttons");
