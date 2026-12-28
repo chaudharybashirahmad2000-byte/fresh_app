@@ -153,14 +153,16 @@ def serve_quran_pdf() -> FileResponse:
     return _pdf_response(pdf_path, "Holy-Quran-Arabic.pdf")
 
 
-@app.get("/pdfs/{filename}")
-@app.get("/pdf/{filename}")
-def serve_pdf(filename: str) -> FileResponse:
-    pdf_path = _find_pdf_file(filename)
-    if not pdf_path:
-        raise HTTPException(status_code=404, detail=f"{filename} not found")
-    return _pdf_response(pdf_path, pdf_path.name)
-
+@app.get("/Life-of-Muhammad.pdf")
+def get_life_of_muhammad_pdf():
+    pdf_file = _find_pdf_file("Life-of-Muhammad.pdf")
+    if not pdf_file:
+        raise HTTPException(status_code=404, detail="Life-of-Muhammad.pdf not found")
+    return FileResponse(
+        path=pdf_file,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'inline; filename="Life-of-Muhammad.pdf"'},
+    )
 
 @app.get("/catalog")
 def get_catalog() -> JSONResponse:
