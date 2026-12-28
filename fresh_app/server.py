@@ -152,7 +152,6 @@ def serve_quran_pdf() -> FileResponse:
         raise HTTPException(status_code=404, detail="Holy-Quran-Arabic.pdf not found")
     return _pdf_response(pdf_path, "Holy-Quran-Arabic.pdf")
 
-
 @app.get("/Life-of-Muhammad.pdf")
 def get_life_of_muhammad_pdf():
     pdf_file = _find_pdf_file("Life-of-Muhammad.pdf")
@@ -235,58 +234,123 @@ async def proxy_library_asset(asset_path: str, request: Request):
     return Response(content=resp.content, media_type=content_type)
 
 
+from typing import Any, Dict, List, Optional
+import httpx
+from pydantic import BaseModel
+
+
+class HistoryTurn(BaseModel):
+    role: str  # "user" or "model"
+    text: str
+
+
+class ActiveState(BaseModel):
+    query: str = ""
+    section: str = ""
+    title: str = ""
+    pdf_file: str = ""
+    pdf_page: Optional[int] = None
+    recent_titles: List[str] = []
+
+
 class AskRequest(BaseModel):
     title: str = ""
     section: str = ""
     url: str = ""
     context: str = ""
     question: str = ""
+    history: List[HistoryTurn] = []
+    active_state: Optional[ActiveState] = None
+    page_image_data_url: Optional[str] = None
 
 
 @app.post("/ask")
 async def ask_ai(payload: AskRequest) -> Dict[str, Any]:
-    prompt_parts = [SYSTEM_PROMPT]
-    if payload.title:
-        prompt_parts.append(f"Title: {payload.title}")
-    if payload.section:
-        prompt_parts.append(f"Section: {payload.section}")
-    if payload.url:
-        prompt_parts.append(f"URL: {payload.url}")
-    if payload.context:
-        prompt_parts.append(f"Context: {payload.context[:1500]}")
-    prompt_parts.append(f"Question: {payload.question or 'Explain this entry clearly.'}")
-    prompt = "\n".join(prompt_parts)
+    system_instruction = (
+        "You are IslamicAI, a helpful reading assistant for Holy-Quran-Arabic.pdf "
+        "and Life-of-Muhammad.pdf. Use the user's active reading/search state and "
+        "conversation history first. Never ask for a URL or link when a title, "
+        "section, PDF filename, PDF page, or recent history is present. If exact "
+        "verse or page text was not provided, clearly note that while still "
+        "answering in context."
+    )
+
+    active = payload.active_state
+    state_lines: List[str] = []
+    if active:
+        if active.title:
+            state_lines.append(f"Active book/entry: {active.title}")
+        if active.pdf_file:
+            state_lines.append(f"Active PDF: {active.pdf_file}")
+        if active.pdf_page:
+            state_lines.append(f"Active page: {active.pdf_page}")
+        if active.section:
+            state_lines.append(f"Section: {active.section}")
+        if active.query:
+            state_lines.append(f"Last search: {active.query}")
+        if active.recent_titles:
+            state_lines.append("Recently viewed: " + ", ".join(active.recent_titles[:6]))
+
+    if not state_lines:
+        if payload.title:
+            state_lines.append(f"Title: {payload.title}")
+        if payload.section:
+            state_lines.append(f"Section: {payload.section}")
+        if payload.url:
+            state_lines.append(f"URL: {payload.url}")
+        if payload.context:
+            state_lines.append(f"Context: {payload.context[:1500]}")
+
+    question_text = payload.question or "Explain this entry clearly."
+    current_user_text = "\n".join(state_lines + [f"Question: {question_text}"])
+
+    contents: List[Dict[str, Any]] = []
+    for turn in payload.history[-10:]:
+        role = "model" if turn.role in ("model", "assistant") else "user"
+        if turn.text.strip():
+            contents.append({"role": role, "parts": [{"text": turn.text}]})
+
+    contents.append({"role": "user", "parts": [{"text": current_user_text}]})
+
+    body: Dict[str, Any] = {
+        "system_instruction": {"parts": [{"text": system_instruction}]},
+        "contents": contents,
+    }
+
+    title_check = ((active.title if active else "") or payload.title or "").lower()
+    pdf_name = (
+        "Life-of-Muhammad.pdf"
+        if "muhammad" in title_check
+        else "Holy-Quran-Arabic.pdf"
+    )
 
     if not GEMINI_API_KEY:
         return {
             "answer": (
                 f"Reference: {payload.title or 'Holy Quran (Arabic)'} "
-                f"(file: Holy-Quran-Arabic.pdf). Set GEMINI_API_KEY in Render "
+                f"(file: {pdf_name}). Set GEMINI_API_KEY in Render "
                 "environment variables to enable live AI answers."
             )
         }
 
     endpoint = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        "https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     )
-    body = {"contents": [{"parts": [{"text": prompt}]}]}
 
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(endpoint, json=body)
-            resp.raise_for_status()
-            data = resp.json()
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"AI request failed: {exc}")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(endpoint, json=body)
+        resp.raise_for_status()
+        data = resp.json()
 
     candidates = data.get("candidates") or []
     parts = (
-        candidates[0]
-        .get("content", {})
-        .get("parts", [])
+        candidates[0].get("content", {}).get("parts", [])
         if candidates
         else []
     )
+    answer = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+    return {"answer": answer or "No response received."}
+
     answer = "".join(p.get("text", "") for p in parts).strip()
     return {"answer": answer or "No response text returned."}
