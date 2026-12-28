@@ -1,16 +1,20 @@
-﻿{
-"items": [
 {
-  "id": "ebooks",
-  "title": "Al Islam eBooks",
-  "kind": "page",
-  "url": "https://www.alislam.org/library/ebooks"
-},
-{
-  "id": "mta-programs",
-  "title": "MTA Programs",
-  "kind": "page",
-  "url": "https://www.alislam.org/media/mta-programs/"
-}
-]
+  "items": [
+    {
+      "title": "Ebooks Library",
+      "url": "https://www.alislam.org/library/ebooks"
+    },
+    {
+      "title": "Holy Quran",
+      "url": "https://www.alislam.org/quran/"
+    },
+    {
+      "title": "Articles",
+      "url": "https://www.alislam.org/articles/"
+    },
+    {
+      "title": "Videos",
+      "url": "https://www.alislam.org/videos/"
+    }
+  ]
 }
