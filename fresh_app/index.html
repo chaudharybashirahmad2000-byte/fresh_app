@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IslamicAI — Al Islam Search & Assistant</title>
+  <style>
+    :root {
+      --bg: #f3f6f4;
+      --card: #ffffff;
+      --ink: #16221e;
+      --muted: #5a6b65;
+      --navy: #0f2942;
+      --teal: #0f766e;
+      --teal-hover: #115e59;
+      --border: #dce4e0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    header {
+      background: var(--navy);
+      color: #fff;
+      padding: 14px 20px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand {
+      font-size: 18px;
+      font-weight: 700;
+      margin-right: 6px;
+      white-space: nowrap;
+    }
+    input, select, button {
+      font-size: 14px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+    }
+    #searchInput {
+      flex: 1;
+      min-width: 220px;
+      background: #fff;
+      color: var(--ink);
+    }
+    #categorySelect {
+      background: #fff;
+      color: var(--ink);
+    }
+    button {
+      background: var(--teal);
+      color: #fff;
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: var(--teal-hover); }
+    main {
+      max-width: 960px;
+      margin: 24px auto;
+      padding: 0 16px 40px;
+      display: grid;
+      gap: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: 18px;
+    }
+    .meta {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    .result {
+      padding: 14px 0;
+      border-top: 1px solid #edf2f0;
+    }
+    .result:first-child { border-top: none; padding-top: 4px; }
+    .result-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--teal);
+      text-decoration: none;
+    }
+    .result-title:hover { text-decoration: underline; }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      background: #e6f4f1;
+      color: var(--teal);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-left: 8px;
+      vertical-align: middle;
+    }
+    .snippet {
+      margin-top: 6px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--ink);
+    }
+    .ask-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    #askInput {
+      flex: 1;
+      min-width: 240px;
+    }
+    .answer {
+      margin-top: 12px;
+      white-space: pre-wrap;
+      line-height: 1.6;
+      font-size: 15px;
+    }
+    .sources {
+      margin-top: 12px;
+      padding-left: 18px;
+      font-size: 13px;
+    }
+    .sources a { color: var(--teal); }
+    .error { color: #b91c1c; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">IslamicAI</div>
+    <input id="searchInput" type="text" placeholder="Search Al Islam index (e.g. quran, prayer, khilafat)..." />
+    <select id="categorySelect" aria-label="Section filter">
+      <option value="">All sections</option>
+      <option value="quran">Quran</option>
+      <option value="books">Books</option>
+      <option value="articles">Articles</option>
+    </select>
+    <button id="searchBtn" type="button">Search</button>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Search Results</h2>
+      <div id="searchMeta" class="meta">Enter a keyword above and press Search or Enter.</div>
+      <div id="resultsList"></div>
+    </section>
+
+    <section class="card">
+      <h2>Ask AI</h2>
+      <div class="ask-row">
+        <input id="askInput" type="text" placeholder="Ask IslamicAI about a topic in the Al Islam index..." />
+        <button id="askBtn" type="button">Ask AI</button>
+      </div>
+      <div id="askMeta" class="meta" style="margin-top:10px;"></div>
+      <div id="askAnswer" class="answer"></div>
+      <ul id="askSources" class="sources"></ul>
+    </section>
+  </main>
+
+  <script>
+    const searchInput = document.getElementById("searchInput");
+    const categorySelect = document.getElementById("categorySelect");
+    const searchBtn = document.getElementById("searchBtn");
+    const searchMeta = document.getElementById("searchMeta");
+    const resultsList = document.getElementById("resultsList");
+
+    const askInput = document.getElementById("askInput");
+    const askBtn = document.getElementById("askBtn");
+    const askMeta = document.getElementById("askMeta");
+    const askAnswer = document.getElementById("askAnswer");
+    const askSources = document.getElementById("askSources");
+
+    function escapeHtml(text) {
+      return String(text || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function runSearch() {
+      const q = searchInput.value.trim();
+      if (!q) {
+        searchMeta.textContent = "Please type a search term first.";
+        return;
+      }
+
+      searchMeta.textContent = "Searching local index...";
+      resultsList.innerHTML = "";
+
+      const params = new URLSearchParams({ q, limit: "15" });
+      if (categorySelect.value) {
+        params.set("category", categorySelect.value);
+      }
+
+      try {
+        const res = await fetch(`/search?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok) {
+          searchMeta.innerHTML = `<span class="error">${escapeHtml(data.detail || "Search failed.")}</span>`;
+          return;
+        }
+
+        const items = Array.isArray(data.results) ? data.results : [];
+        searchMeta.textContent = `Showing ${data.count ?? items.length} of ${data.total_indexed ?? "?"} indexed entries for "${data.query ?? q}".`;
+
+        if (!items.length) {
+          resultsList.innerHTML = "<p>No matching entries found in the local index.</p>";
+          return;
+        }
+
+        resultsList.innerHTML = items.map(item => {
+          const title = escapeHtml(item.title || "Untitled");
+          const section = escapeHtml(item.section || item.category || "");
+          const snippet = escapeHtml(item.snippet || "");
+          const url = item.url ? escapeHtml(item.url) : "#";
+          const linkAttrs = item.url ? 'target="_blank" rel="noopener noreferrer"' : "";
+          return `
+            <article class="result">
+              <a class="result-title" href="${url}" ${linkAttrs}>${title}</a>
+              ${section ? `<span class="badge">${section}</span>` : ""}
+              ${snippet ? `<div class="snippet">${snippet}</div>` : ""}
+            </article>
+          `;
+        }).join("");
+      } catch (err) {
+        searchMeta.innerHTML = `<span class="error">Could not reach /search: ${escapeHtml(err.message)}</span>`;
+      }
+    }
+
+    async function runAsk() {
+      const prompt = askInput.value.trim();
+      if (!prompt) {
+        askMeta.textContent = "Please type a question first.";
+        return;
+      }
+
+      askMeta.textContent = "Asking AI...";
+      askAnswer.textContent = "";
+      askSources.innerHTML = "";
+
+      try {
+        const res = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          askMeta.innerHTML = `<span class="error">${escapeHtml(data.detail || "Could not get AI response.")}</span>`;
+          return;
+        }
+
+        askMeta.textContent = `Model: ${data.model || "configured"}`;
+        askAnswer.textContent = data.answer || "";
+
+        const sources = Array.isArray(data.sources) ? data.sources : [];
+        askSources.innerHTML = sources
+          .filter(s => s && s.url)
+          .map(s => `<li><a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title || s.url)}</a></li>`)
+          .join("");
+      } catch (err) {
+        askMeta.innerHTML = `<span class="error">Could not reach /ask: ${escapeHtml(err.message)}</span>`;
+      }
+    }
+
+    searchBtn.addEventListener("click", runSearch);
+    searchInput.addEventListener("keydown", e => { if (e.key === "Enter") runSearch(); });
+
+    askBtn.addEventListener("click", runAsk);
+    askInput.addEventListener("keydown", e => { if (e.key === "Enter") runAsk(); });
+  </script>
+</body>
+</html>
