@@ -1,38 +1,17 @@
 import json
 import os
+import re
 from pathlib import Path
-from typing import Any
-import urllib.error
-import urllib.request
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote, unquote, urljoin, urlparse
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
+import httpx
 
-BASE_DIR = Path(__file__).resolve().parent
-INDEX_PATH = BASE_DIR / "alislam_index.json"
-
-
-def load_alislam_index() -> list[dict[str, Any]]:
-    if not INDEX_PATH.exists():
-        return []
-    raw = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
-    if isinstance(raw, list):
-        return raw
-    if isinstance(raw, dict):
-        for key in ("entries", "items", "records", "results", "data"):
-            if isinstance(raw.get(key), list):
-                return raw[key]
-    return []
-
-
-ALISLAM_INDEX: list[dict[str, Any]] = load_alislam_index()
-
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-
-app = FastAPI(title="IslamicAI", version="1.0.0")
+app = FastAPI(title="IslamicAI")
 
 app.add_middleware(
     CORSMiddleware,
@@ -42,135 +21,270 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-class AskRequest(BaseModel):
-    prompt: str
-    context: str | None = None
+BASE_DIR = Path(__file__).resolve().parent
+PDF_DIR = BASE_DIR / "pdfs"
+CATALOG_PATH = BASE_DIR / "catalog.json"
+INDEX_PATH = BASE_DIR / "alislam_index.json"
+INDEX_HTML_PATH = BASE_DIR / "index.html"
+
+SYSTEM_PROMPT = (
+    "You are IslamicAI, a helpful assistant for exploring alislam.org books, "
+    "articles, and videos. Answer clearly and accurately. When a page URL is "
+    "provided, focus on that topic and state clearly if you cannot directly "
+    "inspect private or unrendered page text."
+)
+
+
+def normalize_alislam_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    for _ in range(2):
+        decoded = unquote(url)
+        if decoded == url:
+            break
+        url = decoded
+
+    url = re.sub(r"(/search/?)X3F(q=)", r"\1?\2", url)
+    url = re.sub(r"([?&])X3F(q=)", r"\1\2", url)
+
+    if url.startswith("/"):
+        url = urljoin("https://www.alislam.org", url)
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or not (
+        host == "alislam.org" or host.endswith(".alislam.org")
+    ):
+        raise HTTPException(status_code=400, detail="Invalid Al Islam URL")
+
+    return url
+
+
+def is_alislam_url(url: str) -> bool:
+    try:
+        normalize_alislam_url(url)
+        return True
+    except HTTPException:
+        return False
+
+
+def rewrite_html_paths(html: str, base_url: str) -> str:
+    def _replace_attr(match: re.Match) -> str:
+        attr, quote_char, target = match.group(1), match.group(2), match.group(3)
+        if target.startswith(("/library/", "/_next/", "library/", "_next/")):
+            absolute = urljoin(base_url, target)
+            return f"{attr}={quote_char}/proxy?url={quote(absolute, safe='')}{quote_char}"
+        return match.group(0)
+
+    return re.sub(r'\b(href|src)=([\'"])(.*?)\2', _replace_attr, html, flags=re.IGNORECASE)
+
+
+def _find_pdf_file(filename: str) -> Optional[Path]:
+    safe_name = Path(filename).name
+    if safe_name != filename or not safe_name.lower().endswith(".pdf"):
+        return None
+
+    candidates = [
+        BASE_DIR / safe_name,
+        PDF_DIR / safe_name,
+        BASE_DIR.parent / safe_name,
+        BASE_DIR.parent / "pdfs" / safe_name,
+    ]
+    for candidate in candidates:
+        if candidate.exists() and candidate.is_file():
+            return candidate
+    return None
+
+
+def _pdf_response(pdf_path: Path, download_name: str) -> FileResponse:
+    return FileResponse(
+        path=pdf_path,
+        media_type="application/pdf",
+        filename=download_name,
+        headers={
+            "Content-Disposition": f'inline; filename="{download_name}"',
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
+
+
+def _load_entries() -> List[Dict[str, Any]]:
+    for path in (INDEX_PATH, CATALOG_PATH):
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return data
+                if isinstance(data, dict) and isinstance(data.get("items"), list):
+                    return data["items"]
+            except Exception:
+                pass
+    return []
+
+
+@app.get("/", response_class=HTMLResponse)
+def serve_index() -> HTMLResponse:
+    if not INDEX_HTML_PATH.exists():
+        raise HTTPException(status_code=404, detail="index.html not found")
+    return HTMLResponse(INDEX_HTML_PATH.read_text(encoding="utf-8"))
 
 
 @app.get("/health")
-def health() -> dict[str, Any]:
+def health() -> Dict[str, Any]:
+    quran_file = _find_pdf_file("Holy-Quran-Arabic.pdf")
     return {
         "status": "ok",
-        "has_key": bool(GEMINI_API_KEY),
-        "model": GEMINI_MODEL,
-        "indexed_entries": len(ALISLAM_INDEX),
+        "base_dir": str(BASE_DIR),
+        "quran_pdf_found": quran_file is not None,
+        "quran_pdf_path": str(quran_file) if quran_file else None,
+        "gemini_configured": bool(GEMINI_API_KEY),
+        "gemini_model": GEMINI_MODEL,
+        "entries_count": len(_load_entries()),
     }
+
+
+@app.get("/Holy-Quran-Arabic.pdf")
+def serve_quran_pdf() -> FileResponse:
+    pdf_path = _find_pdf_file("Holy-Quran-Arabic.pdf")
+    if not pdf_path:
+        raise HTTPException(status_code=404, detail="Holy-Quran-Arabic.pdf not found")
+    return _pdf_response(pdf_path, "Holy-Quran-Arabic.pdf")
+
+
+@app.get("/pdfs/{filename}")
+@app.get("/pdf/{filename}")
+def serve_pdf(filename: str) -> FileResponse:
+    pdf_path = _find_pdf_file(filename)
+    if not pdf_path:
+        raise HTTPException(status_code=404, detail=f"{filename} not found")
+    return _pdf_response(pdf_path, pdf_path.name)
+
+
+@app.get("/catalog")
+def get_catalog() -> JSONResponse:
+    entries = _load_entries()
+    return JSONResponse({"count": len(entries), "items": entries})
 
 
 @app.get("/search")
-def search_alislam(
-    q: str = Query("", min_length=1),
-    category: str | None = None,
-    limit: int = Query(15, ge=1, le=50),
-) -> dict[str, Any]:
-    terms = [t.lower() for t in q.strip().split() if t.strip()]
-    cat_filter = category.strip().lower() if category else None
+def search_entries(
+    q: str = Query("", min_length=0),
+    section: Optional[str] = None,
+) -> Dict[str, Any]:
+    query = q.strip().lower()
+    entries = _load_entries()
+    matches: List[Dict[str, Any]] = []
 
-    scored: list[tuple[int, dict[str, Any]]] = []
-    for item in ALISLAM_INDEX:
-        item_cat = str(
-            item.get("category") or item.get("type") or item.get("section") or ""
-        ).lower()
-        if cat_filter and cat_filter not in item_cat:
+    for item in entries:
+        item_section = str(item.get("section") or item.get("category") or "").lower()
+        if section and section.lower() != "all" and item_section != section.lower():
             continue
+        haystack = json.dumps(item, ensure_ascii=False).lower()
+        if not query or query in haystack:
+            matches.append(item)
 
-        title = str(item.get("title", "")).lower()
-        section = str(item.get("section", "")).lower()
-        author = str(item.get("author", "")).lower()
-        snippet = str(
-            item.get("snippet") or item.get("description") or item.get("summary") or ""
-        ).lower()
+    return {"query": q, "count": len(matches), "results": matches[:100]}
 
-        score = 0
-        for term in terms:
-            if term in title:
-                score += 6
-            if term in section or term in item_cat:
-                score += 3
-            if term in author:
-                score += 2
-            if term in snippet:
-                score += 1
 
-        if score > 0:
-            scored.append((score, item))
+@app.get("/proxy")
+async def proxy(url: str = Query(...)):
+    target_url = normalize_alislam_url(url)
 
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    results = [item for _, item in scored[:limit]]
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+            resp = await client.get(
+                target_url,
+                headers={"User-Agent": "Mozilla/5.0 (IslamicAI Proxy)"},
+            )
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Could not load item")
 
-    return {
-        "query": q,
-        "total_indexed": len(ALISLAM_INDEX),
-        "count": len(results),
-        "results": results,
-    }
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="Could not load item")
+
+    content_type = resp.headers.get("content-type", "text/html; charset=utf-8")
+    if "text/html" in content_type.lower():
+        body = rewrite_html_paths(resp.text, str(resp.url))
+        return Response(content=body, media_type=content_type)
+
+    return Response(content=resp.content, media_type=content_type)
+
+
+@app.get("/library/{asset_path:path}")
+async def proxy_library_asset(asset_path: str, request: Request):
+    query = f"?{request.url.query}" if request.url.query else ""
+    target_url = normalize_alislam_url(f"https://www.alislam.org/library/{asset_path}{query}")
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+            resp = await client.get(
+                target_url,
+                headers={"User-Agent": "Mozilla/5.0 (IslamicAI Proxy)"},
+            )
+    except httpx.HTTPError:
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="Asset not found")
+
+    content_type = resp.headers.get("content-type", "application/octet-stream")
+    return Response(content=resp.content, media_type=content_type)
+
+
+class AskRequest(BaseModel):
+    title: str = ""
+    section: str = ""
+    url: str = ""
+    context: str = ""
+    question: str = ""
 
 
 @app.post("/ask")
-def ask_ai(payload: AskRequest) -> dict[str, Any]:
+async def ask_ai(payload: AskRequest) -> Dict[str, Any]:
+    prompt_parts = [SYSTEM_PROMPT]
+    if payload.title:
+        prompt_parts.append(f"Title: {payload.title}")
+    if payload.section:
+        prompt_parts.append(f"Section: {payload.section}")
+    if payload.url:
+        prompt_parts.append(f"URL: {payload.url}")
+    if payload.context:
+        prompt_parts.append(f"Context: {payload.context[:1500]}")
+    prompt_parts.append(f"Question: {payload.question or 'Explain this entry clearly.'}")
+    prompt = "\n".join(prompt_parts)
+
     if not GEMINI_API_KEY:
-        raise HTTPException(status_code=500, detail="GEMINI_API_KEY is not configured.")
+        return {
+            "answer": (
+                f"Reference: {payload.title or 'Holy Quran (Arabic)'} "
+                f"(file: Holy-Quran-Arabic.pdf). Set GEMINI_API_KEY in Render "
+                "environment variables to enable live AI answers."
+            )
+        }
 
-    question = payload.prompt.strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
-
-    local_hits = search_alislam(q=question, limit=4)["results"]
-    sources_text = "\n".join(
-        f"- {r.get('title', 'Untitled')} ({r.get('url', '')}): {r.get('snippet', '')}"
-        for r in local_hits
-    )
-
-    system_instruction = (
-        "You are IslamicAI, a helpful assistant grounded in alislam.org materials. "
-        "Be accurate, concise, and cite provided sources when relevant."
-    )
-    combined_prompt = (
-        f"{system_instruction}\n\n"
-        f"Local Index Context:\n{sources_text or 'None'}\n\n"
-        f"User Question:\n{question}"
-    )
-
-    url = (
+    endpoint = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     )
-    body = json.dumps({"contents": [{"parts": [{"text": combined_prompt}]}]}).encode(
-        "utf-8"
-    )
-
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    body = {"contents": [{"parts": [{"text": prompt}]}]}
 
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="ignore")
-        raise HTTPException(status_code=exc.code, detail=detail) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(endpoint, json=body)
+            resp.raise_for_status()
+            data = resp.json()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"AI request failed: {exc}")
 
     candidates = data.get("candidates") or []
-    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+    parts = (
+        candidates[0]
+        .get("content", {})
+        .get("parts", [])
+        if candidates
+        else []
+    )
     answer = "".join(p.get("text", "") for p in parts).strip()
-
-    return {
-        "model": GEMINI_MODEL,
-        "answer": answer,
-        "sources": local_hits,
-    }
-
-
-@app.get("/")
-def serve_index():
-    for candidate in ("index.html", "static/index.html"):
-        file_path = BASE_DIR / candidate
-        if file_path.exists():
-            return FileResponse(file_path)
-    return {"app": "IslamicAI", "status": "running", "indexed_entries": len(ALISLAM_INDEX)}
+    return {"answer": answer or "No response text returned."}
